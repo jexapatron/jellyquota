@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html>
+<head><title>Usage Quota</title></head>
+<body>
+<div data-role="page" class="page type-interior pluginConfigurationPage" id="usageQuotaPage">
+  <div data-role="content">
+    <div class="content-primary">
+      <h2>Usage Quota</h2>
+      <p>Daily data limits per user. 1 GB = 1,000,000,000 bytes. Limits reset at midnight, server time.</p>
+
+      <h3>Default limits</h3>
+      <div id="uqLibraries"></div>
+      <button type="button" is="emby-button" class="raised" id="uqAddLibrary"><span>Add library</span></button>
+
+      <h3>Users</h3>
+      <p>"Default" uses the limit above. "Custom" and "Unlimited" are permanent until changed.
+         "Lift today" ends at midnight. "Reset" sets today's usage to zero.</p>
+      <select is="emby-select" id="uqUser" label="User"></select>
+      <div id="uqUserRows"></div>
+
+      <h3>Behaviour</h3>
+      <label class="inputLabel">Minutes of inactivity before a title can no longer continue past the limit</label>
+      <input is="emby-input" type="number" min="1" id="uqIdle">
+      <label class="inputLabel">Longest a title can continue past the limit (hours)</label>
+      <input is="emby-input" type="number" min="1" id="uqMax">
+      <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="uqNotice"><span>Show the notice in the web client</span></label>
+      <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="uqBlockUnknown"><span>Block media requests when the user cannot be identified</span></label>
+
+      <br>
+      <button type="button" is="emby-button" class="raised button-submit block" id="uqSave"><span>Save settings</span></button>
+    </div>
+  </div>
+
+  <script type="text/javascript">
+  (function () {
+    var pluginId = '7c3f0b52-8d1e-4a6b-9f24-2b6a1d9e5c41';
+    var page = document.querySelector('#usageQuotaPage');
+    var config = null;
+    var libraryNames = [];
+
+    function el(tag, text, style) {
+      var node = document.createElement(tag);
+      if (text !== undefined) { node.textContent = text; }
+      if (style) { node.style.cssText = style; }
+      return node;
+    }
+    var rowStyle = 'display:flex;flex-wrap:wrap;gap:.6em;align-items:center;margin:.5em 0';
+    var inputStyle = 'padding:.4em;background:#222;color:#fff;border:1px solid #555;border-radius:4px';
+
+    function input(type, value) {
+      var node = el('input', undefined, inputStyle);
+      node.type = type;
+      node.value = value;
+      if (type === 'number') { node.min = '0'; node.step = '0.1'; node.style.width = '7em'; }
+      return node;
+    }
+    function button(text, action) {
+      var node = el('button', text, inputStyle + ';cursor:pointer');
+      node.type = 'button';
+      node.onclick = action;
+      return node;
+    }
+    function sameName(a, b) { return a.toUpperCase() === b.toUpperCase(); }
+    function userId() { return page.querySelector('#uqUser').value.replace(/-/g, ''); }
+    function findRule(library) {
+      return config.UserRules.filter(function (r) {
+        return r.UserId.replace(/-/g, '') === userId() && sameName(r.LibraryName, library);
+      })[0];
+    }
+
+    function drawLibraries() {
+      var box = page.querySelector('#uqLibraries');
+      box.textContent = '';
+      config.Libraries.forEach(function (limit, index) {
+        var row = el('div', undefined, rowStyle);
+        var name = input('text', limit.LibraryName);
+        var gb = input('number', limit.DailyLimitGB);
+        name.setAttribute('list', 'uqNames');
+        name.onchange = function () { limit.LibraryName = name.value.trim(); drawLibraries(); drawUser(); };
+        gb.onchange = function () { limit.DailyLimitGB = parseFloat(gb.value) || 0; };
+        row.append(name, gb, el('span', 'GB per day'), button('Remove', function () {
+          config.Libraries.splice(index, 1); drawLibraries(); drawUser();
+        }));
+        var known = libraryNames.some(function (n) { return sameName(n, limit.LibraryName); });
+        if (!known) { row.append(el('strong', 'No library has this name', 'color:#e5a00d')); }
+        box.append(row);
+      });
+      var list = el('datalist');
+      list.id = 'uqNames';
+      libraryNames.forEach(function (n) { var o = el('option'); o.value = n; list.append(o); });
+      box.append(list);
+    }
+
+    function drawUser() {
+      var box = page.querySelector('#uqUserRows');
+      var id = userId();
+      if (!id) { return; }
+      ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('UsageQuota/Users/' + id), dataType: 'json' }).then(function (rows) {
+        if (id !== userId()) { return; }   // the admin picked someone else meanwhile
+        box.textContent = '';
+        rows.forEach(function (status) {
+          var library = status.Library || status.library;
+          var used = status.UsedBytes !== undefined ? status.UsedBytes : status.usedBytes;
+          var lifted = status.Lifted !== undefined ? status.Lifted : status.lifted;
+          var rule = findRule(library);
+          var row = el('div', undefined, rowStyle);
+          var mode = el('select', undefined, inputStyle);
+          [['default', 'Default'], ['custom', 'Custom'], ['unlimited', 'Unlimited']].forEach(function (pair) {
+            var o = el('option', pair[1]); o.value = pair[0]; mode.append(o);
+          });
+          mode.value = !rule ? 'default' : (rule.Unlimited ? 'unlimited' : 'custom');
+          var gb = input('number', rule && !rule.Unlimited ? rule.DailyLimitGB : 0);
+          gb.style.display = mode.value === 'custom' ? '' : 'none';
+
+          function store() {
+            var old = findRule(library);
+            if (old) { config.UserRules.splice(config.UserRules.indexOf(old), 1); }
+            if (mode.value !== 'default') {
+              config.UserRules.push({ UserId: id, LibraryName: library, Unlimited: mode.value === 'unlimited', DailyLimitGB: parseFloat(gb.value) || 0 });
+            }
+            gb.style.display = mode.value === 'custom' ? '' : 'none';
+          }
+          mode.onchange = function () {
+            // Start a custom limit from the default, not from zero.
+            var standard = config.Libraries.filter(function (l) { return sameName(l.LibraryName, library); })[0];
+            if (mode.value === 'custom' && standard) { gb.value = standard.DailyLimitGB; }
+            store();
+          };
+          gb.onchange = store;
+
+          function post(path) {
+            ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('UsageQuota/Users/' + id + '/' + path) }).then(drawUser);
+          }
+          var name = encodeURIComponent(library);
+          row.append(
+            el('strong', library, 'min-width:8em'),
+            el('span', 'Used today: ' + (used / 1e9).toFixed(2) + ' GB'),
+            mode, gb,
+            button(lifted ? 'Restore limit' : 'Lift today', function () { post('Lift?library=' + name + '&lifted=' + !lifted); }),
+            button('Reset', function () { post('Reset?library=' + name); }));
+          box.append(row);
+        });
+      });
+    }
+
+    function load() {
+      Dashboard.showLoadingMsg();
+      Promise.all([ApiClient.getPluginConfiguration(pluginId), ApiClient.getUsers(), ApiClient.getVirtualFolders()]).then(function (results) {
+        config = results[0];
+        libraryNames = results[2].map(function (f) { return f.Name; });
+        var select = page.querySelector('#uqUser');
+        var previous = select.value;
+        select.textContent = '';
+        results[1].forEach(function (u) { var o = el('option', u.Name); o.value = u.Id; select.append(o); });
+        if (previous) { select.value = previous; }
+        page.querySelector('#uqIdle').value = config.GrantIdleMinutes;
+        page.querySelector('#uqMax').value = config.MaxGrantHours;
+        page.querySelector('#uqNotice').checked = config.ShowWebNotice;
+        page.querySelector('#uqBlockUnknown').checked = config.BlockUnidentified;
+        drawLibraries();
+        drawUser();
+        Dashboard.hideLoadingMsg();
+      });
+    }
+
+    page.addEventListener('pageshow', load);
+    page.querySelector('#uqUser').addEventListener('change', drawUser);
+    page.querySelector('#uqAddLibrary').addEventListener('click', function () {
+      config.Libraries.push({ LibraryName: '', DailyLimitGB: 10 });
+      drawLibraries();
+    });
+    page.querySelector('#uqSave').addEventListener('click', function () {
+      config.GrantIdleMinutes = parseInt(page.querySelector('#uqIdle').value, 10) || 30;
+      config.MaxGrantHours = parseInt(page.querySelector('#uqMax').value, 10) || 12;
+      config.ShowWebNotice = page.querySelector('#uqNotice').checked;
+      config.BlockUnidentified = page.querySelector('#uqBlockUnknown').checked;
+      Dashboard.showLoadingMsg();
+      ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+        Dashboard.processPluginConfigurationUpdateResult(result);
+        drawUser();
+      });
+    });
+  })();
+  </script>
+</div>
+</body>
+</html>
