@@ -47,6 +47,9 @@ public class QuotaFilter(
             if (rule != Rule.Ignore && itemId is { } item)
             {
                 var tracked = libraries.LibrariesFor(item).Where(quota.IsTracked).ToList();
+                Guid? limitedUser = null;
+
+                // Only limited libraries need to know who is asking.
                 if (tracked.Count > 0)
                 {
                     var user = identifier.Identify(http, item);
@@ -75,9 +78,19 @@ public class QuotaFilter(
                             }
                         }
 
-                        count = bytes => tracked.ForEach(l => quota.Store.Add(userId, l, bytes));
+                        limitedUser = userId;
                     }
                 }
+
+                // The yearly total counts everything sent: every library and every user.
+                count = bytes =>
+                {
+                    quota.Store.AddToYearTotal(bytes);
+                    if (limitedUser is { } id)
+                    {
+                        tracked.ForEach(l => quota.Store.Add(id, l, bytes));
+                    }
+                };
             }
         }
         catch (Exception ex)
