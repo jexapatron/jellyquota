@@ -6,7 +6,15 @@
   <div data-role="content">
     <div class="content-primary">
       <h2>Usage Quota</h2>
+      <p>This plugin helps you keep your drives within their yearly workload rate (xTBs/year).</p>
       <p>Daily data limits per user. 1 GB = 1,000,000,000 bytes. Limits reset at midnight, server time.</p>
+
+      <p><a is="emby-linkbutton" class="button-link" id="uqDriveCare" target="_blank" rel="noopener">SMART data and drive care guide</a></p>
+
+      <h3>Total data used</h3>
+      <p id="uqTotal">Loading...</p>
+      <button type="button" is="emby-button" class="raised" id="uqRefresh"><span>Refresh usage</span></button>
+      <span id="uqRefreshed"></span>
 
       <h3>Default limits</h3>
       <div id="uqLibraries"></div>
@@ -25,6 +33,14 @@
       <input is="emby-input" type="number" min="1" id="uqMax">
       <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="uqNotice"><span>Show the notice in the web client</span></label>
       <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="uqBlockUnknown"><span>Block media requests when the user cannot be identified</span></label>
+
+      <h3>Backup</h3>
+      <p>Export saves your saved settings, today's usage and the yearly total to a file.
+         Import replaces all of them with the contents of a file.</p>
+      <button type="button" is="emby-button" class="raised" id="uqExport"><span>Export</span></button>
+      <button type="button" is="emby-button" class="raised" id="uqImport"><span>Import</span></button>
+      <input type="file" id="uqFile" accept=".json,application/json" style="display:none">
+      <p id="uqBackupStatus"></p>
 
       <br>
       <button type="button" is="emby-button" class="raised button-submit block" id="uqSave"><span>Save settings</span></button>
@@ -143,6 +159,15 @@
       });
     }
 
+    function drawTotal() {
+      return ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('UsageQuota/Total'), dataType: 'json' }).then(function (total) {
+        var year = total.Year || total.year;
+        var bytes = total.Bytes !== undefined ? total.Bytes : total.bytes;
+        page.querySelector('#uqTotal').textContent =
+          (bytes / 1e9).toFixed(2) + ' GB in ' + year + ' (all users, all libraries). Resets on 1 January.';
+      });
+    }
+
     function load() {
       Dashboard.showLoadingMsg();
       Promise.all([ApiClient.getPluginConfiguration(pluginId), ApiClient.getUsers(), ApiClient.getVirtualFolders()]).then(function (results) {
@@ -157,13 +182,104 @@
         page.querySelector('#uqMax').value = config.MaxGrantHours;
         page.querySelector('#uqNotice').checked = config.ShowWebNotice;
         page.querySelector('#uqBlockUnknown').checked = config.BlockUnidentified;
+        page.querySelector('#uqDriveCare').href = ApiClient.getUrl('UsageQuota/drive-care');
         drawLibraries();
         drawUser();
+        drawTotal();
         Dashboard.hideLoadingMsg();
       });
     }
 
+    function say(text) { page.querySelector('#uqBackupStatus').textContent = text; }
+    function plainId(id) { return String(id).replace(/-/g, '').toLowerCase(); }
+
+    function exportBackup() {
+      Promise.all([
+        ApiClient.getPluginConfiguration(pluginId),
+        ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('UsageQuota/State'), dataType: 'json' }),
+        ApiClient.getUsers()
+      ]).then(function (results) {
+        var backup = {
+          format: 'usage-quota-backup',
+          version: 1,
+          // Names let a different server match users, whose IDs will not be the same there.
+          users: results[2].map(function (u) { return { id: plainId(u.Id), name: u.Name }; }),
+          settings: results[0],
+          usage: results[1]
+        };
+        var link = el('a');
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+        link.download = 'usage-quota-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+        say('Backup downloaded.');
+      }).catch(function () { say('Export failed.'); });
+    }
+
+    // Moves user IDs in a backup over to this server's IDs, matching by user name.
+    function matchUsers(backup, users) {
+      var here = {};
+      var ids = {};
+      users.forEach(function (u) { here[u.Name.toLowerCase()] = plainId(u.Id); ids[plainId(u.Id)] = true; });
+      var map = {};
+      (backup.users || []).forEach(function (u) {
+        var match = here[u.name.toLowerCase()];
+        if (!ids[u.id] && match) { map[u.id] = match; }
+      });
+      function move(id) { return map[plainId(id)] || id; }
+      // Usage entries look like "userId|LIBRARY".
+      function moveKey(key) { var parts = key.split('|'); parts[0] = move(parts[0]); return parts.join('|'); }
+
+      backup.settings.UserRules.forEach(function (r) { r.UserId = move(r.UserId); });
+      var bytes = {};
+      Object.keys(backup.usage.Bytes).forEach(function (key) { bytes[moveKey(key)] = backup.usage.Bytes[key]; });
+      backup.usage.Bytes = bytes;
+      backup.usage.Lifted = backup.usage.Lifted.map(moveKey);
+    }
+
+    function importBackup(file) {
+      file.text().then(function (text) {
+        var backup = JSON.parse(text);
+        // Check the whole shape first, so a wrong file changes nothing.
+        if (backup.format !== 'usage-quota-backup' || backup.version !== 1 ||
+            !backup.settings || !Array.isArray(backup.settings.Libraries) || !Array.isArray(backup.settings.UserRules) ||
+            !backup.usage || !backup.usage.Bytes || !Array.isArray(backup.usage.Lifted)) {
+          say('That is not a Usage Quota backup file.');
+          return;
+        }
+        if (!window.confirm('Replace all Usage Quota settings and usage with this backup?')) { return; }
+
+        return ApiClient.getUsers().then(function (users) {
+          matchUsers(backup, users);
+          return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('UsageQuota/State'),
+            data: JSON.stringify(backup.usage), contentType: 'application/json' });
+        }).then(function () {
+          return ApiClient.updatePluginConfiguration(pluginId, backup.settings);
+        }).then(function () {
+          say('Backup restored.');
+          load();
+        });
+      }).catch(function () { say('Import failed. Check the file and try again.'); });
+    }
+
+    page.querySelector('#uqExport').addEventListener('click', exportBackup);
+    page.querySelector('#uqImport').addEventListener('click', function () { page.querySelector('#uqFile').click(); });
+    page.querySelector('#uqFile').addEventListener('change', function (event) {
+      var file = event.target.files[0];
+      event.target.value = '';   // so the same file can be chosen again
+      if (file) { importBackup(file); }
+    });
+
     page.addEventListener('pageshow', load);
+    // Re-reads the numbers only, so unsaved settings on the page are kept.
+    page.querySelector('#uqRefresh').addEventListener('click', function () {
+      drawUser();
+      drawTotal().then(function () {
+        page.querySelector('#uqRefreshed').textContent = 'Updated ' + new Date().toLocaleTimeString();
+      });
+    });
     page.querySelector('#uqUser').addEventListener('change', drawUser);
     page.querySelector('#uqAddLibrary').addEventListener('click', function () {
       config.Libraries.push({ LibraryName: '', DailyLimitGB: 10 });
