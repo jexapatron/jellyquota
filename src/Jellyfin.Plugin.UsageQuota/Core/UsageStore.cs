@@ -11,7 +11,7 @@ public class UsageStore
     private readonly object _lock = new();
     private readonly string _file;
     private readonly TimeProvider _time;
-    private State _state = new();
+    private UsageSnapshot _state = new();
     private bool _dirty;
 
     public UsageStore(string file, TimeProvider time)
@@ -38,6 +38,27 @@ public class UsageStore
         {
             RollOver();
             return _state.Bytes.GetValueOrDefault(Key(userId, library));
+        }
+    }
+
+    /// <summary>Adds to the server-wide total for this calendar year.</summary>
+    public void AddToYearTotal(long bytes)
+    {
+        lock (_lock)
+        {
+            RollOver();
+            _state.YearBytes += bytes;
+            _dirty = true;
+        }
+    }
+
+    /// <summary>All data counted this year. Starts again on 1 January (server time).</summary>
+    public (int Year, long Bytes) YearTotal()
+    {
+        lock (_lock)
+        {
+            RollOver();
+            return (_state.Year, _state.YearBytes);
         }
     }
 
@@ -80,6 +101,33 @@ public class UsageStore
         }
     }
 
+    /// <summary>A copy of the current numbers, for a backup.</summary>
+    public UsageSnapshot Export()
+    {
+        lock (_lock)
+        {
+            RollOver();
+            return Copy(_state);
+        }
+    }
+
+    /// <summary>
+    /// Replaces the current numbers with a backup. Old daily numbers are dropped if the backup
+    /// is from an earlier day, and the yearly total if it is from an earlier year.
+    /// </summary>
+    public void Import(UsageSnapshot snapshot)
+    {
+        lock (_lock)
+        {
+            _state = Copy(snapshot);
+            _dirty = true;
+            RollOver();
+        }
+    }
+
+    private static UsageSnapshot Copy(UsageSnapshot source)
+        => JsonSerializer.Deserialize<UsageSnapshot>(JsonSerializer.Serialize(source))!;
+
     /// <summary>Writes to disk if anything changed. Safe to call often.</summary>
     public void Save()
     {
@@ -102,13 +150,22 @@ public class UsageStore
     // Library names are matched without regard to upper or lower case.
     private static string Key(Guid userId, string library) => $"{userId:N}|{library.ToUpperInvariant()}";
 
-    // Start a fresh day when the date changes.
+    // Start a fresh day when the date changes, and a fresh yearly total on 1 January.
     private void RollOver()
     {
-        var today = _time.GetLocalNow().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var now = _time.GetLocalNow();
+        if (_state.Year != now.Year)
+        {
+            _state.Year = now.Year;
+            _state.YearBytes = 0;
+            _dirty = true;
+        }
+
+        var today = now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         if (_state.Day != today)
         {
-            _state = new State { Day = today };
+            // Only the daily numbers start over. The yearly total carries across days.
+            _state = new UsageSnapshot { Day = today, Year = _state.Year, YearBytes = _state.YearBytes };
             _dirty = true;
         }
     }
@@ -119,22 +176,27 @@ public class UsageStore
         {
             if (File.Exists(_file))
             {
-                _state = JsonSerializer.Deserialize<State>(File.ReadAllText(_file)) ?? new State();
+                _state = JsonSerializer.Deserialize<UsageSnapshot>(File.ReadAllText(_file)) ?? new UsageSnapshot();
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException)
         {
             // A damaged file only loses today's counts. It must not stop the server.
-            _state = new State();
+            _state = new UsageSnapshot();
         }
     }
+}
 
-    private sealed class State
-    {
-        public string Day { get; set; } = string.Empty;
+/// <summary>Everything the store remembers. This is both the saved file and the backup format.</summary>
+public sealed class UsageSnapshot
+{
+    public string Day { get; set; } = string.Empty;
 
-        public Dictionary<string, long> Bytes { get; set; } = [];
+    public Dictionary<string, long> Bytes { get; set; } = [];
 
-        public HashSet<string> Lifted { get; set; } = [];
-    }
+    public HashSet<string> Lifted { get; set; } = [];
+
+    public int Year { get; set; }
+
+    public long YearBytes { get; set; }
 }
