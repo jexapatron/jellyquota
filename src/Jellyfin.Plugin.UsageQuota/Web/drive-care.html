@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive care</title>
+<style>
+  body { font-family: system-ui, sans-serif; line-height: 1.55; max-width: 46em; margin: 0 auto; padding: 1em; background: #101010; color: #e8e8e8; }
+  h1, h2 { line-height: 1.2; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #444; padding: .4em .6em; text-align: left; vertical-align: top; }
+  code { background: #262626; padding: .1em .3em; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>SMART data and drive care</h1>
+<p>SMART is a health report that each drive keeps about itself.
+A clean report does not guarantee a healthy drive: some fail with no warning.</p>
+
+<h2>What to watch on SATA drives</h2>
+<table>
+  <tr><th>Attribute</th><th>Meaning</th><th>What to do</th></tr>
+  <tr><td>5 Reallocated Sectors</td><td>Bad areas replaced with spares</td><td>Back up. If it keeps rising, replace the drive.</td></tr>
+  <tr><td>187 Reported Uncorrectable</td><td>Errors the drive could not fix</td><td>Back up and plan a replacement.</td></tr>
+  <tr><td>197 Pending Sectors</td><td>Areas the drive cannot currently read reliably</td><td>Back up now and run a long self-test.</td></tr>
+  <tr><td>198 Offline Uncorrectable</td><td>Areas that failed during self-checks</td><td>Back up now and plan a replacement.</td></tr>
+  <tr><td>199 CRC Errors</td><td>Data damaged between drive and computer</td><td>Check or swap the cable and port.</td></tr>
+</table>
+<p>Not every drive reports every attribute, and some makers number them differently.</p>
+
+<h2>What to watch on NVMe drives</h2>
+<table>
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td>Critical Warning</td><td>Anything other than 0 needs attention now.</td></tr>
+  <tr><td>Available Spare</td><td>Replacement space left. Act before it reaches the threshold.</td></tr>
+  <tr><td>Percentage Used</td><td>Estimated wear. 100 means the rated life is used up.</td></tr>
+  <tr><td>Media and Data Integrity Errors</td><td>Should stay at 0.</td></tr>
+  <tr><td>Data Units Written</td><td>One unit is 512,000 bytes. Compare with the drive's rated TBW.</td></tr>
+</table>
+
+<h2>Looking after your drives</h2>
+<ul>
+  <li><strong>Back up.</strong> Keep 3 copies, on 2 kinds of storage, with 1 somewhere else. RAID is not a backup.</li>
+  <li><strong>Keep them cool.</strong> Give drives airflow, clear dust, and check the maker's temperature range.</li>
+  <li><strong>Run self-tests.</strong> <code>smartctl -t long /dev/sdX</code>, then read the result with <code>smartctl -a /dev/sdX</code>.</li>
+  <li><strong>Leave free space.</strong> SSDs and ZFS pools slow down when nearly full.</li>
+  <li><strong>TRIM SSDs.</strong> Check the timer on a Proxmox host with <code>systemctl status fstrim.timer</code>. For containers, use <code>pct fstrim &lt;id&gt;</code>.</li>
+  <li><strong>Scrub ZFS pools</strong> regularly and check <code>zpool status</code>.</li>
+  <li><strong>Avoid sudden power loss.</strong> A UPS helps, especially with automatic shutdown set up.</li>
+  <li><strong>Turn on alerts</strong> in Scrutiny so you do not have to remember to look.</li>
+</ul>
+</body>
+</html>
