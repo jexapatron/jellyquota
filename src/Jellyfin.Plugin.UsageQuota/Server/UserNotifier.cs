@@ -13,8 +13,21 @@ public class UserNotifier(ISessionManager sessionManager, ILogger<UserNotifier> 
 {
     private readonly ConcurrentDictionary<Guid, DateTime> _lastSent = new();
 
+    private readonly ConcurrentDictionary<Guid, (string Libraries, DateTime At)> _lastRefusal = new();
+
+    /// <summary>
+    /// The libraries behind a refusal in the last few seconds, or null. The web script uses
+    /// this to tell a limit apart from any other playback error.
+    /// </summary>
+    public string? RecentRefusal(Guid userId)
+        => _lastRefusal.TryGetValue(userId, out var refusal) && DateTime.UtcNow - refusal.At < TimeSpan.FromSeconds(15)
+            ? refusal.Libraries
+            : null;
+
     public void LimitReached(Guid userId, string libraries)
     {
+        _lastRefusal[userId] = (libraries, DateTime.UtcNow);
+
         // Players retry many times. One message per 30 seconds is enough.
         var now = DateTime.UtcNow;
         if (_lastSent.TryGetValue(userId, out var last) && now - last < TimeSpan.FromSeconds(30))
