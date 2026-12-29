@@ -21,6 +21,7 @@
     <!-- Files packed inside the DLL, so the plugin is a single file. -->
     <EmbeddedResource Include="Configuration/configPage.html" />
     <EmbeddedResource Include="Web/quota-notice.js" />
+    <EmbeddedResource Include="Web/drive-care.html" />
   </ItemGroup>
 
 </Project>
