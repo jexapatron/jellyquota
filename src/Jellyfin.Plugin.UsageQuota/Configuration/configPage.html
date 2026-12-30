@@ -1,12 +1,11 @@
 <!DOCTYPE html>
 <html>
-<head><title>Usage Quota</title></head>
+<head><title>Jelly Quota</title></head>
 <body>
 <div data-role="page" class="page type-interior pluginConfigurationPage" id="usageQuotaPage">
   <div data-role="content">
     <div class="content-primary">
-      <h2>Usage Quota</h2>
-      <p>This plugin helps you keep your drives within their yearly workload rate (xTBs/year).</p>
+      <h2>Jelly Quota</h2>
       <p>Daily data limits per user. 1 GB = 1,000,000,000 bytes. Limits reset at midnight, server time.</p>
 
       <p><a is="emby-linkbutton" class="button-link" id="uqDriveCare" target="_blank" rel="noopener">SMART data and drive care guide</a></p>
@@ -15,6 +14,9 @@
       <p id="uqTotal">Loading...</p>
       <button type="button" is="emby-button" class="raised" id="uqRefresh"><span>Refresh usage</span></button>
       <span id="uqRefreshed"></span>
+
+      <h4>This year by user</h4>
+      <div id="uqUserTotals"></div>
 
       <h3>Default limits</h3>
       <div id="uqLibraries"></div>
@@ -33,6 +35,10 @@
       <input is="emby-input" type="number" min="1" id="uqMax">
       <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="uqNotice"><span>Show the notice in the web client</span></label>
       <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="uqBlockUnknown"><span>Block media requests when the user cannot be identified</span></label>
+
+      <h3>Recent video requests</h3>
+      <p>For troubleshooting: play something, then click "Refresh usage". Cleared by a server restart.</p>
+      <div id="uqActivity" style="overflow-x:auto"></div>
 
       <h3>Backup</h3>
       <p>Export saves your saved settings, today's usage and the yearly total to a file.
@@ -165,6 +171,51 @@
         var bytes = total.Bytes !== undefined ? total.Bytes : total.bytes;
         page.querySelector('#uqTotal').textContent =
           (bytes / 1e9).toFixed(2) + ' GB in ' + year + ' (all users, all libraries). Resets on 1 January.';
+        return ApiClient.getUsers().then(function (users) {
+          var totals = total.Users || total.users || {};
+          var rows = users.map(function (u) { return [u.Name, totals[plainId(u.Id)] || 0]; })
+            .sort(function (a, b) { return b[1] - a[1]; })
+            .map(function (r) { return [r[0], (r[1] / 1e9).toFixed(2) + ' GB']; });
+          table('#uqUserTotals', ['User', 'Used in ' + year], rows);
+        });
+      });
+    }
+
+    function table(target, headings, rows) {
+      var node = el('table', undefined, 'border-collapse:collapse;margin:.5em 0');
+      [headings].concat(rows).forEach(function (cells, index) {
+        var tr = el('tr');
+        cells.forEach(function (cell) {
+          tr.append(el(index ? 'td' : 'th', cell, 'border:1px solid #555;padding:.3em .6em;text-align:left'));
+        });
+        node.append(tr);
+      });
+      page.querySelector(target).replaceChildren(node);
+    }
+
+    // Field names may arrive as PascalCase or camelCase.
+    function field(row, name) {
+      return row[name] !== undefined ? row[name] : row[name.charAt(0).toLowerCase() + name.slice(1)];
+    }
+
+    function drawActivity() {
+      return Promise.all([
+        ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('UsageQuota/Activity'), dataType: 'json' }),
+        ApiClient.getUsers()
+      ]).then(function (results) {
+        var names = {};
+        results[1].forEach(function (u) { names[plainId(u.Id)] = u.Name; });
+        var rows = results[0].map(function (e) {
+          var user = field(e, 'UserId');
+          return [new Date(field(e, 'Time')).toLocaleTimeString(), user ? names[plainId(user)] || 'Unknown user' : '-',
+            field(e, 'Request'), field(e, 'Libraries') || '-', String(field(e, 'Requests')),
+            (field(e, 'Bytes') / 1e6).toFixed(1) + ' MB', field(e, 'Result')];
+        });
+        if (rows.length) {
+          table('#uqActivity', ['Time', 'User', 'Request', 'Library', 'Count', 'Sent', 'Result'], rows);
+        } else {
+          page.querySelector('#uqActivity').textContent = 'Nothing seen since the server started.';
+        }
       });
     }
 
@@ -186,6 +237,7 @@
         drawLibraries();
         drawUser();
         drawTotal();
+        drawActivity();
         Dashboard.hideLoadingMsg();
       });
     }
@@ -237,6 +289,13 @@
       Object.keys(backup.usage.Bytes).forEach(function (key) { bytes[moveKey(key)] = backup.usage.Bytes[key]; });
       backup.usage.Bytes = bytes;
       backup.usage.Lifted = backup.usage.Lifted.map(moveKey);
+
+      // Older backups have no yearly numbers per user.
+      var yearly = {};
+      Object.keys(backup.usage.UserYearBytes || {}).forEach(function (id) {
+        yearly[plainId(move(id))] = backup.usage.UserYearBytes[id];
+      });
+      backup.usage.UserYearBytes = yearly;
     }
 
     function importBackup(file) {
@@ -276,7 +335,7 @@
     // Re-reads the numbers only, so unsaved settings on the page are kept.
     page.querySelector('#uqRefresh').addEventListener('click', function () {
       drawUser();
-      drawTotal().then(function () {
+      Promise.all([drawTotal(), drawActivity()]).then(function () {
         page.querySelector('#uqRefreshed').textContent = 'Updated ' + new Date().toLocaleTimeString();
       });
     });
