@@ -9,7 +9,7 @@ namespace Jellyfin.Plugin.UsageQuota.Api;
 /// <summary>Web addresses used by the notice script and the admin page.</summary>
 [ApiController]
 [Route("UsageQuota")]
-public class UsageQuotaController(QuotaService quota, UserNotifier notifier) : ControllerBase
+public class UsageQuotaController(QuotaService quota, UserNotifier notifier, ActivityLog activity) : ControllerBase
 {
     /// <summary>The browser script. It holds no private data, so no login is needed.</summary>
     [HttpGet("notice.js")]
@@ -47,8 +47,13 @@ public class UsageQuotaController(QuotaService quota, UserNotifier notifier) : C
     public ActionResult Total()
     {
         var (year, bytes) = quota.Store.YearTotal();
-        return Ok(new { Year = year, Bytes = bytes });
+        return Ok(new { Year = year, Bytes = bytes, Users = quota.Store.UserYearTotals() });
     }
+
+    /// <summary>What happened to the latest video and audio requests.</summary>
+    [HttpGet("Activity")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<IEnumerable<ActivityEntry>> Activity() => Ok(activity.Recent());
 
     /// <summary>The drive care guide linked from the settings page. General advice, nothing private.</summary>
     [HttpGet("drive-care")]
@@ -99,5 +104,7 @@ public class UsageQuotaController(QuotaService quota, UserNotifier notifier) : C
     }
 
     private IEnumerable<LibraryStatus> StatusFor(Guid userId)
+        => quota.TrackedLibraries().Select(l => quota.Status(userId, l)).ToList();
+}
         => quota.TrackedLibraries().Select(l => quota.Status(userId, l)).ToList();
 }
