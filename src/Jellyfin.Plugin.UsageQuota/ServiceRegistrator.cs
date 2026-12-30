@@ -28,6 +28,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         });
 
         serviceCollection.AddSingleton<LibraryResolver>();
+        serviceCollection.AddSingleton<ActivityLog>();
         serviceCollection.AddSingleton<RequestIdentifier>();
         serviceCollection.AddSingleton<UserNotifier>();
 
