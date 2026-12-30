@@ -17,6 +17,7 @@ public class QuotaFilter(
     LibraryResolver libraries,
     RequestIdentifier identifier,
     UserNotifier notifier,
+    ActivityLog activity,
     ILogger<QuotaFilter> logger) : IAsyncResourceFilter
 {
     // Jellyfin names the item differently in different controllers.
@@ -37,58 +38,79 @@ public class QuotaFilter(
     {
         var http = context.HttpContext;
         Action<long>? count = null;
+        var request = "unknown";
+        Guid? itemId = null;
 
         try
         {
-            var itemId = ItemId(context);
+            itemId = ItemId(context);
             identifier.Learn(http, itemId);
 
-            var rule = context.ActionDescriptor is ControllerActionDescriptor action ? RuleFor(action) : Rule.Ignore;
-            if (rule != Rule.Ignore && itemId is { } item)
+            var action = context.ActionDescriptor as ControllerActionDescriptor;
+            var rule = action is null ? Rule.Ignore : RuleFor(action);
+            request = action is null ? "unknown" : $"{action.ControllerName}.{action.ActionName}";
+
+            if (rule == Rule.Ignore || itemId is null)
             {
-                var tracked = libraries.LibrariesFor(item).Where(quota.IsTracked).ToList();
-                Guid? limitedUser = null;
-
-                // Only limited libraries need to know who is asking.
-                if (tracked.Count > 0)
+                // Note video-looking requests that are skipped, so nothing goes missing silently.
+                var path = http.Request.Path.Value ?? string.Empty;
+                if (HttpMethods.IsGet(http.Request.Method)
+                    && (path.Contains("/Videos/", StringComparison.OrdinalIgnoreCase)
+                        || path.Contains("/Audio/", StringComparison.OrdinalIgnoreCase)))
                 {
-                    var user = identifier.Identify(http, item);
-                    if (user is null)
-                    {
-                        WarnUnidentified(http);
-                        if (quota.Config.BlockUnidentified && rule is Rule.Media or Rule.Download)
-                        {
-                            context.Result = Refused("The server could not tell who is asking for this.");
-                            return;
-                        }
-                    }
-                    else if (user.Value != Guid.Empty)
-                    {
-                        var userId = user.Value;
-                        if (rule != Rule.CountOnly)
-                        {
-                            var kind = rule == Rule.Download ? MediaKind.Download : MediaKind.Play;
-                            var startsTitle = rule != Rule.CheckOnly && !HttpMethods.IsHead(http.Request.Method);
-                            if (!quota.TryAllow(userId, item, kind, tracked, startsTitle))
-                            {
-                                var names = string.Join(", ", tracked.Where(l => quota.Status(userId, l).Exceeded));
-                                notifier.LimitReached(userId, names);
-                                context.Result = Refused($"Daily data limit reached for {names}.");
-                                return;
-                            }
-                        }
+                    activity.Record(null, itemId, request, string.Empty, "Not counted: request type not recognised");
+                }
+            }
+            else
+            {
+                var item = itemId.Value;
+                var all = libraries.LibrariesFor(item);
+                var tracked = all.Where(quota.IsTracked).ToList();
+                var names = string.Join(", ", all);
+                var user = identifier.Identify(http, item);
+                var userId = user ?? Guid.Empty;   // Empty: unknown user or an API key.
+                var show = rule != Rule.CountOnly; // Artwork would flood the recent list.
 
-                        limitedUser = userId;
+                if (user is null && tracked.Count > 0)
+                {
+                    WarnUnidentified(http);
+                    if (quota.Config.BlockUnidentified && rule is Rule.Media or Rule.Download)
+                    {
+                        activity.Record(null, item, request, names, "Refused: user unknown");
+                        context.Result = Refused("The server could not tell who is asking for this.");
+                        return;
                     }
                 }
 
-                // The yearly total counts everything sent: every library and every user.
+                if (userId != Guid.Empty && tracked.Count > 0 && rule != Rule.CountOnly)
+                {
+                    var kind = rule == Rule.Download ? MediaKind.Download : MediaKind.Play;
+                    var startsTitle = rule != Rule.CheckOnly && !HttpMethods.IsHead(http.Request.Method);
+                    if (!quota.TryAllow(userId, item, kind, tracked, startsTitle))
+                    {
+                        var over = string.Join(", ", tracked.Where(l => quota.Status(userId, l).Exceeded));
+                        notifier.LimitReached(userId, over);
+                        activity.Record(userId, item, request, names, "Refused: limit reached");
+                        context.Result = Refused($"Daily data limit reached for {over}.");
+                        return;
+                    }
+                }
+
+                var result = user is null ? "Yearly total only: user unknown"
+                    : userId == Guid.Empty ? "Yearly total only: API key"
+                    : all.Count == 0 ? "Counted for the user: no library found"
+                    : tracked.Count == 0 ? "Counted for the user: library has no limit"
+                    : "Counted";
+                var entry = show ? activity.Record(user, item, request, names, result) : null;
+
+                // Yearly totals count everything sent. Daily numbers only cover limited libraries.
                 count = bytes =>
                 {
-                    quota.Store.AddToYearTotal(bytes);
-                    if (limitedUser is { } id)
+                    entry?.AddBytes(bytes);
+                    quota.Store.AddToYearTotal(bytes, userId);
+                    if (userId != Guid.Empty)
                     {
-                        tracked.ForEach(l => quota.Store.Add(id, l, bytes));
+                        tracked.ForEach(l => quota.Store.Add(userId, l, bytes));
                     }
                 };
             }
@@ -97,6 +119,7 @@ public class QuotaFilter(
         {
             // A bug here must never take down playback for everyone.
             logger.LogError(ex, "Usage Quota could not check {Path}", http.Request.Path);
+            activity.Record(null, itemId, request, string.Empty, "Not counted: error (" + ex.Message + ")");
         }
 
         if (count is null)
