@@ -42,12 +42,20 @@ public class UsageStore
     }
 
     /// <summary>Adds to the server-wide total for this calendar year.</summary>
-    public void AddToYearTotal(long bytes)
+    public void AddToYearTotal(long bytes, Guid userId = default)
     {
         lock (_lock)
         {
             RollOver();
             _state.YearBytes += bytes;
+
+            // An empty ID means no particular person (an API key, or an unknown user).
+            if (userId != Guid.Empty)
+            {
+                var key = userId.ToString("N");
+                _state.UserYearBytes[key] = _state.UserYearBytes.GetValueOrDefault(key) + bytes;
+            }
+
             _dirty = true;
         }
     }
@@ -59,6 +67,16 @@ public class UsageStore
         {
             RollOver();
             return (_state.Year, _state.YearBytes);
+        }
+    }
+
+    /// <summary>This year's data for each user, by user ID.</summary>
+    public Dictionary<string, long> UserYearTotals()
+    {
+        lock (_lock)
+        {
+            RollOver();
+            return new Dictionary<string, long>(_state.UserYearBytes);
         }
     }
 
@@ -158,6 +176,7 @@ public class UsageStore
         {
             _state.Year = now.Year;
             _state.YearBytes = 0;
+            _state.UserYearBytes = [];
             _dirty = true;
         }
 
@@ -165,7 +184,7 @@ public class UsageStore
         if (_state.Day != today)
         {
             // Only the daily numbers start over. The yearly total carries across days.
-            _state = new UsageSnapshot { Day = today, Year = _state.Year, YearBytes = _state.YearBytes };
+            _state = new UsageSnapshot { Day = today, Year = _state.Year, YearBytes = _state.YearBytes, UserYearBytes = _state.UserYearBytes };
             _dirty = true;
         }
     }
@@ -198,5 +217,9 @@ public sealed class UsageSnapshot
 
     public int Year { get; set; }
 
+    public long YearBytes { get; set; }
+
+    public Dictionary<string, long> UserYearBytes { get; set; } = [];
+}
     public long YearBytes { get; set; }
 }
